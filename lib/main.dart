@@ -1,121 +1,198 @@
 import 'package:flutter/material.dart';
+import 'package:camera/camera.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+import 'dart:math' as math;
 
-void main() {
-  runApp(const MyApp());
+// Inisialisasi daftar kamera global
+List<CameraDescription> cameras = [];
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  cameras = await availableCameras();
+  runApp(const VirtualTryOnApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+class VirtualTryOnApp extends StatelessWidget {
+  const VirtualTryOnApp({Key? key}) : super(key: key);
 
-  // This widget is the root of your application.
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      debugShowCheckedModeBanner: false,
+      title: 'Virtual Try-On Kacamata',
+      theme: ThemeData(primarySwatch: Colors.blue),
+      home: const TryOnScreen(),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+class TryOnScreen extends StatefulWidget {
+  const TryOnScreen({Key? key}) : super(key: key);
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  State<TryOnScreen> createState() => _TryOnScreenState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class _TryOnScreenState extends State<TryOnScreen> {
+  CameraController? _cameraController;
+  final FaceDetector _faceDetector = FaceDetector(
+    options: FaceDetectorOptions(
+      enableLandmarks: true,
+      performanceMode: FaceDetectorMode.fast, // Gunakan fast untuk real-time
+    ),
+  );
+  
+  bool _isDetecting = false;
+  Face? _detectedFace;
+  Size? _cameraImageSize;
 
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+  @override
+  void initState() {
+    super.initState();
+    _initializeCamera();
+  }
+
+  void _initializeCamera() async {
+    // Cari kamera depan (Selfie)
+    final frontCamera = cameras.firstWhere(
+      (camera) => camera.lensDirection == CameraLensDirection.front,
+      orElse: () => cameras.first,
+    );
+
+    _cameraController = CameraController(
+      frontCamera,
+      ResolutionPreset.high,
+      enableAudio: false,
+    );
+
+    await _cameraController?.initialize();
+    if (!mounted) return;
+
+    // Mulai membaca frame dari kamera secara terus menerus
+    _cameraController?.startImageStream((CameraImage image) {
+      if (_isDetecting) return;
+      _isDetecting = true;
+      _processCameraImage(image);
     });
+
+    setState(() {});
+  }
+
+  Future<void> _processCameraImage(CameraImage image) async {
+    try {
+      final inputImage = _inputImageFromCameraImage(image);
+      if (inputImage == null) return;
+
+      final faces = await _faceDetector.processImage(inputImage);
+
+      setState(() {
+        if (faces.isNotEmpty) {
+          _detectedFace = faces.first; // Fokus pada wajah pertama
+          _cameraImageSize = Size(image.width.toDouble(), image.height.toDouble());
+        } else {
+          _detectedFace = null;
+        }
+      });
+    } catch (e) {
+      debugPrint("Error deteksi wajah: $e");
+    } finally {
+      _isDetecting = false;
+    }
+  }
+
+  // Fungsi utilitas bawaan Google ML Kit untuk konversi CameraImage ke InputImage
+  InputImage? _inputImageFromCameraImage(CameraImage image) {
+    final camera = _cameraController!.description;
+    final sensorOrientation = camera.sensorOrientation;
+    final InputImageRotation? rotation = InputImageRotationValue.fromRawValue(sensorOrientation);
+    if (rotation == null) return null;
+
+    final InputImageFormat? format = InputImageFormatValue.fromRawValue(image.format.raw);
+    if (format == null || (format != InputImageFormat.nv21 && format != InputImageFormat.bgra8888)) return null;
+
+    if (image.planes.isEmpty) return null;
+
+    return InputImage.fromBytes(
+      bytes: image.planes[0].bytes,
+      metadata: InputImageMetadata(
+        size: Size(image.width.toDouble(), image.height.toDouble()),
+        rotation: rotation,
+        format: format,
+        bytesPerRow: image.planes[0].bytesPerRow,
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _cameraController?.dispose();
+    _faceDetector.close();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
+    if (_cameraController == null || !_cameraController!.value.isInitialized) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+
+    final size = MediaQuery.of(context).size;
+
     return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          // 1. Layer Bawah: Preview Kamera
+          CameraPreview(_cameraController!),
+
+          // 2. Layer Atas: Overlay Kacamata
+          if (_detectedFace != null && _cameraImageSize != null)
+            _buildGlassesOverlay(size),
+        ],
       ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
-        child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
-          children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
-            ),
-          ],
+    );
+  }
+
+  Widget _buildGlassesOverlay(Size screenSize) {
+    // Ambil koordinat mata kiri dan kanan dari ML Kit
+    final leftEye = _detectedFace!.landmarks[FaceLandmarkType.rightEye]?.position; // Perhatikan mirror kamera depan
+    final rightEye = _detectedFace!.landmarks[FaceLandmarkType.leftEye]?.position;
+
+    if (leftEye == null || rightEye == null) return const SizedBox.shrink();
+
+    // 1. Hitung Skala (Translasi koordinat ML Kit ke koordinat Layar HP)
+    // Kamera depan biasanya di-mirror dan rasio aspectnya berbeda dengan layar
+    double scaleX = screenSize.width / _cameraImageSize!.height; 
+    double scaleY = screenSize.height / _cameraImageSize!.width;
+
+    // Koordinat yang sudah disesuaikan dengan layar
+    double leftEyeX = screenSize.width - (leftEye.y * scaleX); // Di-mirror
+    double leftEyeY = leftEye.x * scaleY;
+    
+    double rightEyeX = screenSize.width - (rightEye.y * scaleX); // Di-mirror
+    double rightEyeY = rightEye.x * scaleY;
+
+    // 2. Hitung Titik Tengah (Posisi hidung/antara dua mata)
+    double midX = (leftEyeX + rightEyeX) / 2;
+    double midY = (leftEyeY + rightEyeY) / 2;
+
+    // 3. Hitung Lebar Kacamata (Jarak antara dua mata dikali faktor pengali)
+    double eyeDistance = math.sqrt(math.pow(rightEyeX - leftEyeX, 2) + math.pow(rightEyeY - leftEyeY, 2));
+    double glassesWidth = eyeDistance * 2.2; // Faktor 2.2 disesuaikan agar pas menutupi mata
+
+    // 4. Hitung Sudut Kemiringan (Rotasi Kepala)
+    double angle = math.atan2(rightEyeY - leftEyeY, rightEyeX - leftEyeX);
+
+    return Positioned(
+      left: midX - (glassesWidth / 2),
+      top: midY - (glassesWidth / 4), // Asumsi tinggi kacamata setengah dari lebarnya
+      child: Transform.rotate(
+        angle: angle,
+        child: Image.asset(
+          'assets/glasses.png',
+          width: glassesWidth,
+          fit: BoxFit.contain,
         ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
       ),
     );
   }
